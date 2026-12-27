@@ -170,3 +170,7 @@ export function localInputToIso(value) {
   const offset = Date.parse(`${isoToLocalInput(new Date(asUtc).toISOString())}:00Z`) - asUtc;
   return new Date(asUtc - offset).toISOString();
 }
+
+export function nextAt(departures, count, now) {
+  return filterDepartures(departures.filter((d) => !d.cancelled), 'alle', now).slice(0, count);
+}

@@ -1,8 +1,10 @@
 import { createApi } from './lib/api.js';
+import { h, icon, s } from './lib/dom.js';
+import { LINES, RHINE, SIGNS, SIZE, STATIONS } from './lib/network.js';
 import { createStore } from './lib/store.js';
 import {
   OPERATORS, clock, countdown, durationText, filterDepartures, isoToLocalInput, localInputToIso,
-  mergeStops, readableOn, toDeparture, toItinerary,
+  mergeStops, nextAt, readableOn, toDeparture, toItinerary,
 } from './lib/logic.js';
 
 const REFRESH_MS = 60000;
@@ -11,20 +13,11 @@ const api = createApi();
 const storage = (() => { try { return window.localStorage; } catch { return null; } })();
 const store = createStore(storage);
 const view = document.getElementById('view');
+const side = document.getElementById('side');
+const wide = window.matchMedia('(min-width: 60rem)');
+const PREVIEWS = 5; // so viele gemerkte Haltestellen zeigen die nächsten Abfahrten
 
 // ---------- Hilfen ----------
-
-function h(tag, props = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value === undefined || value === null || value === false) continue;
-    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
-    else if (key === 'style') for (const [k, v] of Object.entries(value)) { if (v) el.style.setProperty(k, v); }
-    else el.setAttribute(key, value === true ? '' : value);
-  }
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
-  return el;
-}
 
 const ERRORS = {
   offline: 'Keine Verbindung zur Fahrplanauskunft. Prüfe dein Internet und versuche es noch einmal.',
@@ -44,18 +37,26 @@ function errorBox(error, retry) {
 
 const loading = (text) => h('p', { class: 'notice', role: 'status' }, text);
 
-function badge(item) {
-  return h('span', { class: `badge mode-${item.mode.toLowerCase()}`, style: { '--line': item.color, '--line-text': item.color && readableOn(item.color) } }, item.line);
+// Platzhalter in Form der Zeilen, die gleich kommen
+const skeleton = (text, rows = 7) => h('div', { class: 'skeleton', role: 'status' }, h('span', { class: 'hidden' }, text),
+  Array.from({ length: rows }, () => h('div', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i'))));
+
+const lineStyle = (item) => ({ '--line': item.color, '--line-text': item.color && readableOn(item.color) });
+const modeClass = (item) => `mode-${item.mode.toLowerCase()}`;
+const badge = (item) => h('span', { class: `badge ${modeClass(item)}`, style: lineStyle(item) }, item.line);
+
+function minutes(iso) {
+  const c = countdown(iso, Date.now());
+  return [h('b', {}, c.value), c.unit && ` ${c.unit}`];
 }
 
 function timing(planned, delay) {
-  if (delay === null) return h('span', { class: 'timing' }, clock(planned));
-  const state = delay > 0 ? 'late' : 'ontime';
-  const label = delay === 0 ? 'pünktlich' : `${delay > 0 ? '+' : '−'}${Math.abs(delay)}`;
-  return h('span', { class: 'timing' }, clock(planned), ' ', h('span', { class: state }, label));
+  if (!delay) return h('span', { class: 'timing' }, clock(planned), delay === 0 && h('span', { class: 'hidden' }, ' pünktlich'));
+  return h('span', { class: 'timing' }, clock(planned), ' ',
+    h('span', { class: delay > 0 ? 'late' : 'early' }, `${delay > 0 ? '+' : '−'}${Math.abs(delay)}`));
 }
 
-const stopHref = (s) => `#/halt?${new URLSearchParams({ id: s.id, name: s.name, area: s.area ?? '', lat: s.lat, lon: s.lon })}`;
+const stopHref = (stop) => `#/halt?${new URLSearchParams({ id: stop.id, name: stop.name, area: stop.area ?? '', lat: stop.lat, lon: stop.lon })}`;
 
 // ---------- Haltestellensuche ----------
 
@@ -83,8 +84,8 @@ function stopPicker({ label, value = '', onpick, onclear }) {
       const stops = mergeStops(await api.searchStops(text, signal));
       if (signal.aborted) return undefined;
       if (!stops.length) return message('Keine Haltestelle gefunden. Prüfe die Schreibweise.');
-      list.replaceChildren(...stops.map((s) => h('li', {},
-        h('button', { type: 'button', onclick: () => pick(s) }, h('strong', {}, s.name), ' ', h('span', {}, s.area)))));
+      list.replaceChildren(...stops.map((stop) => h('li', {},
+        h('button', { type: 'button', onclick: () => pick(stop) }, h('strong', {}, stop.name), ' ', h('span', {}, stop.area)))));
       list.hidden = false;
     } catch (error) {
       if (error.name !== 'AbortError') message(errorText(error));
@@ -106,38 +107,113 @@ function stopPicker({ label, value = '', onpick, onclear }) {
   return { box, input };
 }
 
-// ---------- Startseite ----------
+// ---------- Seitenspalte: Suche und gemerkte Haltestellen ----------
 
-function homeView() {
-  const { box } = stopPicker({ label: 'Haltestelle suchen', onpick: (s) => { location.hash = stopHref(s); } });
+function createSide() {
+  const { box } = stopPicker({ label: 'Haltestelle', onpick: (stop) => { location.hash = stopHref(stop); } });
   const nearby = h('div', {});
-  const favorites = store.favorites();
-  const stopList = (stops) => h('ul', { class: 'stops' }, stops.map((s) => h('li', {},
-    h('a', { href: stopHref(s) }, h('strong', {}, s.name), ' ', h('span', {}, s.area)))));
+  const saved = h('section', { class: 'saved' });
+  const previews = new Map();
+  let loadedAt = 0;
+
+  const link = (stop, preview) => h('li', {}, h('a', { href: stopHref(stop), 'data-stop': stop.id },
+    h('span', { class: 'stop-name' }, stop.name, stop.area && h('span', { class: 'muted' }, ` ${stop.area}`)),
+    preview && h('span', { class: 'preview' }, preview)));
+
+  function draw() {
+    const favorites = store.favorites();
+    const focused = document.activeElement?.dataset?.stop;
+    saved.replaceChildren(h('h2', {}, 'Gemerkt'), favorites.length
+      ? h('ul', { class: 'stops' }, favorites.map((stop, i) => {
+        const departures = previews.get(stop.id);
+        if (i >= PREVIEWS) return link(stop);
+        if (!departures) return link(stop, h('span', { class: 'muted' }, previews.has(stop.id) ? 'Gerade keine Live-Daten' : 'Abfahrten werden geladen'));
+        const next = nextAt(departures, 3, Date.now());
+        return link(stop, next.length
+          ? next.map((d) => h('span', { class: 'next' }, badge(d), h('span', {}, minutes(d.actual))))
+          : h('span', { class: 'muted' }, 'Gerade fährt hier nichts ab'));
+      }))
+      : h('p', { class: 'muted' }, 'Öffne eine Haltestelle und tippe auf „Merken“. Ihre nächsten Abfahrten stehen dann hier.'));
+    mark();
+    if (focused) saved.querySelector(`[data-stop="${CSS.escape(focused)}"]`)?.focus();
+  }
+
+  function mark() {
+    const current = new URLSearchParams(location.hash.split('?')[1]).get('id');
+    for (const a of side.querySelectorAll('[data-stop]')) {
+      if (a.dataset.stop === current) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    }
+  }
+
+  async function load() {
+    loadedAt = Date.now();
+    await Promise.all(store.favorites().slice(0, PREVIEWS).map(async (stop) => {
+      try {
+        const data = await api.departures(stop);
+        previews.set(stop.id, data.stopTimes.map(toDeparture).filter(Boolean));
+      } catch {
+        previews.set(stop.id, null);
+      }
+    }));
+    draw();
+  }
 
   function locate() {
-    if (!navigator.geolocation) return nearby.replaceChildren(loading('Dein Gerät gibt keinen Standort frei.'));
+    if (!navigator.geolocation) { nearby.replaceChildren(loading('Dein Gerät gibt keinen Standort frei.')); return; }
     nearby.replaceChildren(loading('Standort wird bestimmt …'));
     navigator.geolocation.getCurrentPosition(async ({ coords }) => {
       try {
         const stops = mergeStops(await api.nearbyStops(coords.latitude, coords.longitude));
-        nearby.replaceChildren(stops.length ? stopList(stops) : loading('Keine Haltestelle in deiner Nähe gefunden.'));
+        nearby.replaceChildren(stops.length
+          ? h('ul', { class: 'stops' }, stops.map((stop) => link(stop)))
+          : loading('Keine Haltestelle in deiner Nähe gefunden.'));
       } catch (error) {
         nearby.replaceChildren(errorBox(error, locate));
       }
     }, () => nearby.replaceChildren(loading('Der Standort ist nicht freigegeben. Erlaube ihn im Browser oder suche nach dem Namen.')),
     { timeout: 10000, maximumAge: 60000 });
-    return undefined;
   }
 
+  const visible = () => !document.hidden && side.offsetParent !== null;
+  function refresh() {
+    if (!visible()) return;
+    if (Date.now() - loadedAt >= REFRESH_MS || store.favorites().slice(0, PREVIEWS).some((stop) => !previews.has(stop.id))) load();
+    draw();
+  }
+  setInterval(refresh, TICK_MS);
+  document.addEventListener('visibilitychange', refresh);
+
+  side.replaceChildren(box,
+    h('button', { type: 'button', class: 'button quiet', onclick: locate }, icon('locate'), 'In der Nähe'), nearby, saved);
+  return { refresh };
+}
+
+// ---------- Startseite: Linienplan ----------
+
+function mapView() {
+  const path = (points) => `M${points.map((p) => p.join(' ')).join('L')}`;
+  const station = (st) => {
+    const left = st.side === 'left';
+    const half = st.lines.length > 1 && st.id !== 'de-DELFI_de:05382:55101' ? (st.hub ? 15 : 11) : 7;
+    const x = left ? st.x - half - 7 : st.x + half + 7;
+    const reach = st.label.length * 7 + 14;
+    return s('a', { href: stopHref({ ...st, area: '' }), class: st.hub ? 'station hub' : 'station', 'aria-label': st.name },
+      s('rect', { class: 'hit', x: left ? x - reach : st.x - half - 6, y: st.y - 19, width: reach + half * 2 + 13, height: 38, rx: 6 }),
+      s('rect', { class: store.isFavorite(st.id) ? 'dot saved' : 'dot', x: st.x - half, y: st.y - 7, width: half * 2, height: 14, rx: 7 }),
+      s('text', { x, y: st.y + 5, 'text-anchor': left ? 'end' : 'start' }, st.label));
+  };
+  const colorOf = (name) => LINES.find((l) => l.name === name).color;
+  const river = path(RHINE);
   view.replaceChildren(
-    h('header', { class: 'plate' }, h('h1', {}, 'Wo steigst du ein?'), box),
-    h('section', { class: 'block' },
-      h('button', { type: 'button', class: 'button', onclick: locate }, 'Haltestellen in der Nähe'), nearby),
-    h('section', { class: 'block' },
-      h('h2', {}, 'Deine Haltestellen'),
-      favorites.length ? stopList(favorites) : h('p', { class: 'muted' }, 'Suche eine Haltestelle und tippe auf „Merken“. Sie steht dann hier.')),
-  );
+    h('div', { class: 'map-head' }, h('h2', {}, 'Köln und Bonn'), h('p', { class: 'muted' }, 'Tippe auf eine Haltestelle für ihre Abfahrten.')),
+    s('svg', { class: 'map', viewBox: `0 0 ${SIZE.width} ${SIZE.height}`, role: 'group', 'aria-label': 'Linienplan mit den Linien 16, 18, 66 und S12' },
+      s('path', { class: 'river', d: river }),
+      s('text', { class: 'river-name', x: 0, y: 0, transform: 'translate(226 268) rotate(-90)', 'aria-hidden': 'true' }, 'Rhein'),
+      LINES.map((l) => s('path', { class: 'route', d: path(l.points), style: { stroke: l.color } })),
+      SIGNS.map(({ line, x, y }) => s('g', { class: 'sign', 'aria-hidden': 'true' },
+        s('rect', { x: x - 14, y: y - 10, width: 28, height: 20, rx: 3, style: { fill: colorOf(line) } }),
+        s('text', { x, y: y + 5, 'text-anchor': 'middle', style: { fill: readableOn(colorOf(line)) } }, line))),
+      STATIONS.map(station)));
   return () => {};
 }
 
@@ -147,8 +223,8 @@ let operator = 'alle';
 
 function stopView(params) {
   const stop = { id: params.get('id'), name: params.get('name'), area: params.get('area'), lat: Number(params.get('lat')), lon: Number(params.get('lon')) };
-  const board = h('div', { class: 'board' }, loading('Abfahrten werden geladen …'));
-  const status = h('p', { class: 'muted', role: 'status' });
+  const board = h('div', { class: 'board' }, skeleton('Abfahrten werden geladen'));
+  const status = h('p', { class: 'muted stand', role: 'status' });
   const trips = new Map();
   const controller = new AbortController();
   let departures = null;
@@ -157,10 +233,11 @@ function stopView(params) {
   let failed = null;
   let busy = false;
 
-  const save = h('button', { type: 'button', class: 'button on-plate', onclick: () => { store.toggleFavorite(stop); showSaved(); } });
+  const saveLabel = h('span', {});
+  const save = h('button', { type: 'button', class: 'button', onclick: () => { store.toggleFavorite(stop); showSaved(); sideList.refresh(); } }, icon('save'), saveLabel);
   function showSaved() {
     const saved = store.isFavorite(stop.id);
-    save.textContent = saved ? 'Gemerkt' : 'Merken';
+    saveLabel.textContent = saved ? 'Gemerkt' : 'Merken';
     save.setAttribute('aria-pressed', saved);
   }
 
@@ -187,13 +264,12 @@ function stopView(params) {
     const data = trips.get(d.tripId);
     if (data instanceof Error) return h('p', { class: 'trip-note' }, errorText(data));
     if (!Array.isArray(data)) return h('p', { class: 'trip-note', role: 'status' }, 'Halte werden geladen …');
-    const rest = data.filter((s) => Date.parse(s.arrival ?? s.departure) > Date.parse(d.actual));
-    return h('ol', { class: 'strip', style: { '--line': d.color } }, rest.map((s) => h('li', { class: s.cancelled ? 'cancelled' : null },
-      h('time', {}, clock(s.arrival ?? s.departure)), h('span', {}, s.name, s.cancelled ? ' (Halt entfällt)' : ''))));
+    const rest = data.filter((stop) => Date.parse(stop.arrival ?? stop.departure) > Date.parse(d.actual));
+    return h('ol', { class: `strip ${modeClass(d)}`, style: lineStyle(d) }, rest.map((stop) => h('li', { class: stop.cancelled ? 'cancelled' : null },
+      h('time', {}, clock(stop.arrival ?? stop.departure)), h('span', {}, stop.name, stop.cancelled ? ' (Halt entfällt)' : ''))));
   }
 
   function row(d) {
-    const c = countdown(d.actual, Date.now());
     const open = openTrip === d.tripId;
     return h('li', { class: d.cancelled ? 'departure cancelled' : 'departure' },
       h('button', { type: 'button', 'aria-expanded': String(open), 'data-trip': d.tripId, onclick: () => toggleTrip(d.tripId) },
@@ -202,7 +278,7 @@ function stopView(params) {
           h('span', { class: 'direction' }, d.direction),
           h('span', { class: 'meta' }, timing(d.planned, d.delay),
             d.platform && h('span', { class: d.trackChanged ? 'late' : null }, `${d.trackChanged ? 'heute ' : ''}${d.platform}`))),
-        h('span', { class: 'when' }, d.cancelled ? h('span', { class: 'late' }, 'entfällt') : [h('b', {}, c.value), c.unit && ` ${c.unit}`])),
+        h('span', { class: 'when' }, d.cancelled ? h('span', { class: 'late' }, 'entfällt') : minutes(d.actual))),
       open && [d.alerts.map((a) => h('p', { class: 'alert' }, a)), tripDetail(d)]);
   }
 
@@ -249,9 +325,11 @@ function stopView(params) {
 
   showSaved();
   view.replaceChildren(
-    h('header', { class: 'plate' }, h('h1', {}, stop.name), stop.area && h('p', {}, stop.area),
-      h('div', { class: 'plate-actions' }, save,
-        h('a', { class: 'button on-plate', href: `#/verbindung?${new URLSearchParams({ from: stop.id, fromName: stop.name })}` }, 'Verbindung ab hier'))),
+    h('header', { class: 'head' },
+      h('a', { class: 'back', href: '#/' }, icon('back'), 'Übersicht'),
+      h('h1', {}, stop.name), stop.area && h('p', { class: 'muted' }, stop.area),
+      h('div', { class: 'actions' }, save,
+        h('a', { class: 'button', href: `#/verbindung?${new URLSearchParams({ from: stop.id, fromName: stop.name })}` }, 'Verbindung ab hier'))),
     chips, board, status);
   draw();
   load();
@@ -268,11 +346,11 @@ function routeView(params) {
   let controller;
   let pages = null;
 
-  const form = h('form', { class: 'plate', onsubmit: (e) => { e.preventDefault(); start(); } });
+  const form = h('form', { class: 'journey', onsubmit: (e) => { e.preventDefault(); start(); } });
 
   function drawForm() {
-    const from = stopPicker({ label: 'Von', value: search.from?.name, onpick: (s) => { search.from = s; }, onclear: () => { search.from = null; } });
-    const to = stopPicker({ label: 'Nach', value: search.to?.name, onpick: (s) => { search.to = s; }, onclear: () => { search.to = null; } });
+    const from = stopPicker({ label: 'Von', value: search.from?.name, onpick: (stop) => { search.from = stop; }, onclear: () => { search.from = null; } });
+    const to = stopPicker({ label: 'Nach', value: search.to?.name, onpick: (stop) => { search.to = stop; }, onclear: () => { search.to = null; } });
     const time = h('input', { type: 'datetime-local', id: 'time', value: search.time || isoToLocalInput(new Date().toISOString()), 'aria-label': 'Datum und Uhrzeit', oninput: (e) => { search.time = e.target.value; } });
     time.hidden = search.when === 'jetzt';
     const when = h('select', { id: 'when', 'aria-label': 'Zeitpunkt', onchange: (e) => {
@@ -281,11 +359,10 @@ function routeView(params) {
       if (!time.hidden && !search.time) { time.value = isoToLocalInput(new Date().toISOString()); search.time = time.value; }
     } }, [['jetzt', 'Jetzt losfahren'], ['ab', 'Abfahrt um'], ['an', 'Ankunft bis']].map(([v, t]) => h('option', { value: v, selected: v === search.when }, t)));
     form.replaceChildren(
-      h('h1', {}, 'Wohin geht es?'), from.box, to.box,
-      h('div', { class: 'form-row' }, when, time),
-      h('div', { class: 'form-row' },
-        h('button', { type: 'submit', class: 'button primary' }, 'Verbindung suchen'),
-        h('button', { type: 'button', class: 'button on-plate', onclick: () => { [search.from, search.to] = [search.to, search.from]; drawForm(); } }, 'Tauschen')));
+      h('h1', {}, 'Verbindung'),
+      h('div', { class: 'from-to' }, from.box, to.box,
+        h('button', { type: 'button', class: 'swap', 'aria-label': 'Start und Ziel tauschen', onclick: () => { [search.from, search.to] = [search.to, search.from]; drawForm(); form.querySelector('.swap').focus(); } }, icon('swap'))),
+      h('div', { class: 'form-row' }, when, time, h('button', { type: 'submit', class: 'button primary' }, 'Suchen')));
   }
 
   function start() {
@@ -308,7 +385,7 @@ function routeView(params) {
     controller = new AbortController();
     const { signal } = controller;
     const current = pages;
-    if (!side) results.replaceChildren(loading('Verbindungen werden gesucht …'));
+    if (!side) results.replaceChildren(skeleton('Verbindungen werden gesucht', 4));
     results.setAttribute('aria-busy', 'true');
     try {
       const data = await api.connections({ ...current.query, pageCursor: side && current[side] }, signal);
@@ -334,16 +411,26 @@ function routeView(params) {
     results.replaceChildren(...[more('earlier', 'Frühere Verbindungen'), h('ol', { class: 'itineraries' }, pages.items.map(itinerary)), more('later', 'Spätere Verbindungen')].filter(Boolean));
   }
 
+  // Das Band zeigt die Fahrt im Maßstab der Zeit: breite Abschnitte dauern länger.
+  function band(it) {
+    if (!it.legs.some((l) => l.kind === 'ride')) return h('span', { class: 'band' }, h('span', { class: 'on-foot' }, 'Fußweg'));
+    return h('span', { class: 'band' }, it.legs.map((l) => (l.kind === 'ride'
+      ? h('span', { class: `ride-part ${modeClass(l)}`, style: { ...lineStyle(l), 'flex-grow': String(l.duration) } }, l.line)
+      : h('span', { class: 'walk-part', style: { 'flex-grow': String(l.duration) } }, h('span', { class: 'hidden' }, ' Fußweg ')))));
+  }
+
   function itinerary(it) {
-    const rides = it.legs.filter((l) => l.kind === 'ride');
+    const first = it.legs.find((l) => l.kind === 'ride');
     const change = it.transfers === 0 ? 'ohne Umstieg' : `${it.transfers} ${it.transfers === 1 ? 'Umstieg' : 'Umstiege'}`;
     return h('li', { class: it.cancelled ? 'cancelled' : null }, h('details', {},
       h('summary', {},
         h('span', { class: 'span' }, `${clock(it.start)} – ${clock(it.end)}`),
         h('span', { class: 'length' }, durationText(it.duration)),
-        h('span', { class: 'badges' }, rides.length ? rides.map(badge) : 'Fußweg'),
+        band(it),
         h('span', { class: 'meta' }, it.cancelled ? h('span', { class: 'late' }, 'Fahrt entfällt') : change,
-          rides[0]?.departureDelay > 0 && h('span', { class: 'late' }, `Abfahrt +${rides[0].departureDelay}`))),
+          first?.departureDelay > 0 && h('span', { class: 'late' }, `Abfahrt +${first.departureDelay}`),
+          first?.fromPlatform && h('span', {}, `ab ${first.fromPlatform}`)),
+        icon('open')),
       h('div', { class: 'legs' }, it.legs.map(legView))));
   }
 
@@ -354,10 +441,10 @@ function routeView(params) {
     return h('div', { class: 'ride' },
       h('p', {}, badge(l), ' ', l.direction && `Richtung ${l.direction}`, l.cancelled && h('span', { class: 'late' }, ' entfällt')),
       l.alerts.map((a) => h('p', { class: 'alert' }, a)),
-      h('ol', { class: 'strip', style: { '--line': l.color } },
+      h('ol', { class: `strip ${modeClass(l)}`, style: lineStyle(l) },
         point(l.from, l.plannedStart, l.departureDelay, l.fromPlatform, l.trackChanged),
         l.stops.length > 0 && h('li', { class: 'between' }, h('details', {}, h('summary', {}, `${l.stops.length} ${l.stops.length === 1 ? 'Zwischenhalt' : 'Zwischenhalte'}`),
-          h('ul', {}, l.stops.map((s) => h('li', {}, s.time && `${clock(s.time)} `, s.name))))),
+          h('ul', {}, l.stops.map((stop) => h('li', {}, stop.time && `${clock(stop.time)} `, stop.name))))),
         point(l.to, l.plannedEnd, l.arrivalDelay, l.toPlatform, false)));
   }
 
@@ -368,13 +455,16 @@ function routeView(params) {
 
 // ---------- Navigation ----------
 
+const sideList = createSide();
 let leave = () => {};
 function navigate() {
   leave();
   const [path, query = ''] = location.hash.slice(1).split('?');
   const params = new URLSearchParams(query);
   const views = { '/halt': stopView, '/verbindung': routeView };
-  leave = (views[path] ?? homeView)(params);
+  document.body.dataset.view = views[path] ? path.slice(1) : 'home';
+  leave = (views[path] ?? mapView)(params);
+  sideList.refresh();
   const tab = path === '/verbindung' ? 'verbindung' : 'abfahrten';
   for (const a of document.querySelectorAll('[data-tab]')) {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
@@ -382,7 +472,7 @@ function navigate() {
   document.title = path === '/halt' ? `${params.get('name')} – Fahrpläne` : 'Fahrpläne';
   window.scrollTo(0, 0);
 }
-window.addEventListener('hashchange', () => { navigate(); view.focus({ preventScroll: true }); });
+window.addEventListener('hashchange', () => { navigate(); (document.body.dataset.view === 'home' && !wide.matches ? side : view).focus({ preventScroll: true }); });
 navigate();
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

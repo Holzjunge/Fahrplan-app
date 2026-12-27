@@ -1,7 +1,7 @@
 // Hält die App-Oberfläche offline bereit. Fahrplandaten werden nie zwischengespeichert.
-const CACHE = 'fahrplan-1';
-const SHELL = ['./', 'style.css', 'app.js', 'lib/logic.js', 'lib/api.js', 'lib/store.js', 'manifest.webmanifest', 'icons/icon.svg',
-  ...[400, 500, 600, 700].map((w) => `fonts/barlow-semi-condensed-latin-${w}-normal.woff2`)];
+const CACHE = 'fahrplan-2';
+const SHELL = ['./', 'style.css', 'app.js', 'lib/logic.js', 'lib/api.js', 'lib/store.js', 'lib/dom.js', 'lib/network.js', 'manifest.webmanifest', 'icons/icon.svg',
+  ...[400, 500, 600].map((w) => `fonts/barlow-semi-condensed-latin-${w}-normal.woff2`)];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

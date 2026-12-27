@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   delayMinutes, operatorOf, toDeparture, countdown, filterDepartures,
-  mergeStops, toItinerary, clock, durationText, localInputToIso, isoToLocalInput, readableOn,
+  mergeStops, toItinerary, clock, durationText, localInputToIso, isoToLocalInput, readableOn, nextAt,
 } from '../app/lib/logic.js';
 
 const NOW = Date.parse('2026-12-27T19:00:00Z');
@@ -157,4 +157,14 @@ test('the town is left out when the stop name already says it', () => {
   ]);
   assert.equal(a.area, '');
   assert.equal(b.area, 'Stuttgart');
+});
+
+test('a saved stop previews its next departures and leaves out cancelled ones', () => {
+  const deps = [
+    toDeparture(stopTime({ tripId: 'b' }, { departure: '2026-12-27T19:20:00Z' })),
+    toDeparture(stopTime({ tripId: 'x', cancelled: true })),
+    toDeparture(stopTime({ tripId: 'a' })),
+    toDeparture(stopTime({ tripId: 'c' }, { departure: '2026-12-27T19:30:00Z' })),
+  ];
+  assert.deepEqual(nextAt(deps, 2, NOW).map((d) => d.tripId), ['a', 'b']);
 });
