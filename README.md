@@ -37,3 +37,7 @@ Diese Schlüssel gehören nicht in `app/`, weil dort alles öffentlich lesbar is
 ## Schrift
 
 Barlow Semi Condensed, SIL Open Font License, siehe `app/fonts/OFL.txt`.
+
+## Veröffentlichung und Lizenz
+
+Jede Änderung auf `main` wird getestet und auf https://holzjunge.github.io/Fahrplan-app/ veröffentlicht. Der Code steht unter der MIT-Lizenz.
