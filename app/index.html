@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Fahrpläne</title>
+  <meta name="description" content="Abfahrten und Verbindungen in Köln, Bonn und Umgebung">
+  <meta name="theme-color" content="#17348F">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Fahrpläne">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <nav class="tabs" aria-label="Bereiche">
+    <a href="#/" data-tab="abfahrten">Abfahrten</a>
+    <a href="#/verbindung" data-tab="verbindung">Verbindungen</a>
+  </nav>
+  <main id="view" tabindex="-1"></main>
+  <footer>
+    <p>Fahrplandaten ohne Gewähr, bereitgestellt über <a href="https://transitous.org/sources/">Transitous und seine Quellen</a>. Kartendaten © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap-Mitwirkende</a>. <a href="https://github.com/Holzjunge/Fahrplan-app">Code und Kontakt</a></p>
+  </footer>
+  <noscript>Diese App braucht JavaScript.</noscript>
+</body>
+</html>
