@@ -1,5 +1,5 @@
 // Hält die App-Oberfläche offline bereit. Fahrplandaten werden nie zwischengespeichert.
-const CACHE = 'fahrplan-2';
+const CACHE = 'fahrplan-3';
 const SHELL = ['./', 'style.css', 'app.js', 'lib/logic.js', 'lib/api.js', 'lib/store.js', 'lib/dom.js', 'lib/network.js', 'manifest.webmanifest', 'icons/icon.svg',
   ...[400, 500, 600].map((w) => `fonts/barlow-semi-condensed-latin-${w}-normal.woff2`)];
 

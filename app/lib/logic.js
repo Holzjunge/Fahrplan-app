@@ -67,6 +67,7 @@ export function toDeparture(st) {
     tripId: st.tripId,
     line: lineOf(st),
     direction: st.headsign || st.tripTo?.name || '',
+    directionId: st.directionId || null,
     planned,
     actual,
     delay: st.realTime ? delayMinutes(planned, actual) : null,
@@ -173,4 +174,20 @@ export function localInputToIso(value) {
 
 export function nextAt(departures, count, now) {
   return filterDepartures(departures.filter((d) => !d.cancelled), 'alle', now).slice(0, count);
+}
+
+// Kurzläufer und Verstärker haben andere Ziele, gehören aber zur selben Richtung.
+export const sameLine = (a, b) => a.line === b.line
+  && (a.directionId && b.directionId ? a.directionId === b.directionId : a.direction === b.direction);
+
+export function onLines(departures, lines) {
+  return departures.filter((d) => lines.some((l) => sameLine(l, d)));
+}
+
+export function nextByDestination(departures, now) {
+  const seen = new Set();
+  return nextAt(departures, Infinity, now).filter((d) => {
+    const key = `${d.line}|${d.direction}`;
+    return !seen.has(key) && seen.add(key);
+  });
 }

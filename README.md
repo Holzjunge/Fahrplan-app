@@ -5,6 +5,7 @@ Abfahrten und Verbindungen für Köln, Bonn und Umgebung, mit Live-Verspätungen
 ## Funktionen
 
 - Linienplan Köln–Bonn als Startseite: Haltestelle antippen, Abfahrten sehen
+- Haltestellen mit den eigenen Linien und Richtungen merken, Strecken von A nach B merken
 - Abfahrtstafel mit Verspätung, Gleis oder Steig, Ausfällen und Linienfarben, aktualisiert sich jede Minute
 - Filter nach Bahn, KVB, SWB und übrigem VRS
 - Weitere Halte einer Fahrt durch Antippen

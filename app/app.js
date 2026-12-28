@@ -4,7 +4,7 @@ import { LINES, RHINE, SIGNS, SIZE, STATIONS } from './lib/network.js';
 import { createStore } from './lib/store.js';
 import {
   OPERATORS, clock, countdown, durationText, filterDepartures, isoToLocalInput, localInputToIso,
-  mergeStops, nextAt, readableOn, toDeparture, toItinerary,
+  mergeStops, nextAt, nextByDestination, onLines, readableOn, sameLine, toDeparture, toItinerary,
 } from './lib/logic.js';
 
 const REFRESH_MS = 60000;
@@ -15,6 +15,8 @@ const store = createStore(storage);
 const view = document.getElementById('view');
 const side = document.getElementById('side');
 const wide = window.matchMedia('(min-width: 60rem)');
+const MANY = 150; // mit gemerkten Linien weiter vorausschauen, damit auch seltene dabei sind
+const ROWS = 40;
 const PREVIEWS = 5; // so viele gemerkte Haltestellen zeigen die nächsten Abfahrten
 
 // ---------- Hilfen ----------
@@ -57,6 +59,18 @@ function timing(planned, delay) {
 }
 
 const stopHref = (stop) => `#/halt?${new URLSearchParams({ id: stop.id, name: stop.name, area: stop.area ?? '', lat: stop.lat, lon: stop.lon })}`;
+
+const loadDepartures = async (stop, signal) => {
+  const data = await api.departures(stop, signal, store.linesAt(stop.id).length ? MANY : ROWS);
+  return data.stopTimes.map(toDeparture).filter(Boolean);
+};
+
+// Gemerkte Strecken: ein Tipp sucht die Verbindungen ab jetzt.
+const routeList = () => h('ul', { class: 'stops' }, store.routes().map(({ from, to }) => {
+  const href = `#/verbindung?${new URLSearchParams({ from: from.id, fromName: from.name, to: to.id, toName: to.name })}`;
+  return h('li', {}, h('a', { href, class: 'saved-route', onclick: () => { if (location.hash === href) navigate(); } },
+    h('span', {}, from.name), h('span', { class: 'hidden' }, ' nach '), h('span', {}, to.name)));
+}));
 
 // ---------- Haltestellensuche ----------
 
@@ -113,6 +127,7 @@ function createSide() {
   const { box } = stopPicker({ label: 'Haltestelle', onpick: (stop) => { location.hash = stopHref(stop); } });
   const nearby = h('div', {});
   const saved = h('section', { class: 'saved' });
+  const routes = h('section', { class: 'saved' });
   const previews = new Map();
   let loadedAt = 0;
 
@@ -123,11 +138,20 @@ function createSide() {
   function draw() {
     const favorites = store.favorites();
     const focused = document.activeElement?.dataset?.stop;
+    routes.hidden = !store.routes().length;
+    if (!routes.contains(document.activeElement)) routes.replaceChildren(h('h2', {}, 'Strecken'), routeList());
     saved.replaceChildren(h('h2', {}, 'Gemerkt'), favorites.length
       ? h('ul', { class: 'stops' }, favorites.map((stop, i) => {
         const departures = previews.get(stop.id);
         if (i >= PREVIEWS) return link(stop);
         if (!departures) return link(stop, h('span', { class: 'muted' }, previews.has(stop.id) ? 'Gerade keine Live-Daten' : 'Abfahrten werden geladen'));
+        const lines = store.linesAt(stop.id);
+        if (lines.length) {
+          const mine = nextByDestination(onLines(departures, lines), Date.now());
+          return link(stop, mine.length
+            ? mine.map((d) => h('span', { class: 'mine' }, badge(d), h('span', { class: 'mine-to' }, d.direction), h('span', { class: 'when' }, minutes(d.actual))))
+            : h('span', { class: 'muted' }, 'Von deinen Linien fährt gerade nichts'));
+        }
         const next = nextAt(departures, 3, Date.now());
         return link(stop, next.length
           ? next.map((d) => h('span', { class: 'next' }, badge(d), h('span', {}, minutes(d.actual))))
@@ -149,8 +173,7 @@ function createSide() {
     loadedAt = Date.now();
     await Promise.all(store.favorites().slice(0, PREVIEWS).map(async (stop) => {
       try {
-        const data = await api.departures(stop);
-        previews.set(stop.id, data.stopTimes.map(toDeparture).filter(Boolean));
+        previews.set(stop.id, await loadDepartures(stop));
       } catch {
         previews.set(stop.id, null);
       }
@@ -184,8 +207,8 @@ function createSide() {
   document.addEventListener('visibilitychange', refresh);
 
   side.replaceChildren(box,
-    h('button', { type: 'button', class: 'button quiet', onclick: locate }, icon('locate'), 'In der Nähe'), nearby, saved);
-  return { refresh };
+    h('button', { type: 'button', class: 'button quiet', onclick: locate }, icon('locate'), 'In der Nähe'), nearby, saved, routes);
+  return { refresh, changed: (id) => { previews.delete(id); refresh(); } };
 }
 
 // ---------- Startseite: Linienplan ----------
@@ -232,9 +255,11 @@ function stopView(params) {
   let loadedAt = 0;
   let failed = null;
   let busy = false;
+  if (store.linesAt(stop.id).length) operator = 'meine';
+  else if (operator === 'meine') operator = 'alle';
 
   const saveLabel = h('span', {});
-  const save = h('button', { type: 'button', class: 'button', onclick: () => { store.toggleFavorite(stop); showSaved(); sideList.refresh(); } }, icon('save'), saveLabel);
+  const save = h('button', { type: 'button', class: 'button', onclick: () => { store.toggleFavorite(stop); showSaved(); draw(); sideList.changed(stop.id); } }, icon('save'), saveLabel);
   function showSaved() {
     const saved = store.isFavorite(stop.id);
     saveLabel.textContent = saved ? 'Gemerkt' : 'Merken';
@@ -242,7 +267,7 @@ function stopView(params) {
   }
 
   const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Nach Unternehmen filtern' },
-    OPERATORS.map((o) => h('button', { type: 'button', 'data-id': o.id, onclick: () => { operator = o.id; draw(); } }, o.label)));
+    [{ id: 'meine', label: 'Meine' }, ...OPERATORS].map((o) => h('button', { type: 'button', 'data-id': o.id, onclick: () => { operator = o.id; draw(); } }, o.label)));
 
   async function toggleTrip(id) {
     openTrip = openTrip === id ? null : id;
@@ -269,6 +294,17 @@ function stopView(params) {
       h('time', {}, clock(stop.arrival ?? stop.departure)), h('span', {}, stop.name, stop.cancelled ? ' (Halt entfällt)' : ''))));
   }
 
+  function lineToggle(d) {
+    const on = store.linesAt(stop.id).some((l) => sameLine(l, d));
+    return h('button', { type: 'button', class: 'button wide line-toggle', 'aria-pressed': String(on), 'data-line': d.tripId, onclick: () => {
+      store.toggleLine(stop, d);
+      showSaved();
+      draw();
+      sideList.changed(stop.id);
+      if (store.linesAt(stop.id).length === 1 && !on) load(); // ab jetzt weiter vorausschauen
+    } }, icon('save'), h('span', {}, on ? `Linie ${d.line} in diese Richtung ist gemerkt` : `Linie ${d.line} in diese Richtung merken`));
+  }
+
   function row(d) {
     const open = openTrip === d.tripId;
     return h('li', { class: d.cancelled ? 'departure cancelled' : 'departure' },
@@ -279,22 +315,30 @@ function stopView(params) {
           h('span', { class: 'meta' }, timing(d.planned, d.delay),
             d.platform && h('span', { class: d.trackChanged ? 'late' : null }, `${d.trackChanged ? 'heute ' : ''}${d.platform}`))),
         h('span', { class: 'when' }, d.cancelled ? h('span', { class: 'late' }, 'entfällt') : minutes(d.actual))),
-      open && [d.alerts.map((a) => h('p', { class: 'alert' }, a)), tripDetail(d)]);
+      open && [h('div', { class: 'line-save' }, lineToggle(d)), d.alerts.map((a) => h('p', { class: 'alert' }, a)), tripDetail(d)]);
   }
 
   function draw() {
-    const focused = document.activeElement?.dataset?.trip;
+    const { trip: focused, line: focusedLine } = document.activeElement?.dataset ?? {};
+    const lines = store.linesAt(stop.id);
+    if (!lines.length && operator === 'meine') operator = 'alle';
+    chips.firstChild.hidden = !lines.length;
     for (const chip of chips.children) chip.setAttribute('aria-pressed', chip.dataset.id === operator);
     if (!departures) {
       if (failed) board.replaceChildren(errorBox(failed, load));
       return;
     }
-    const list = filterDepartures(departures, operator, Date.now());
-    const name = OPERATORS.find((o) => o.id === operator).label;
-    board.replaceChildren(list.length
+    const mine = operator === 'meine';
+    const list = filterDepartures(mine ? onLines(departures, lines) : departures, mine ? 'alle' : operator, Date.now()).slice(0, ROWS);
+    const name = OPERATORS.find((o) => o.id === operator)?.label;
+    const empty = { alle: 'Gerade fährt hier nichts ab.', meine: 'Von deinen Linien fährt in nächster Zeit nichts.' };
+    const hint = store.isFavorite(stop.id) && !lines.length && list.length > 0
+      && h('p', { class: 'notice' }, 'Tippe auf eine Abfahrt, um ihre Linie zu merken. Die Startseite zeigt dann nur noch deine Linien.');
+    board.replaceChildren(...[hint, list.length
       ? h('ol', { class: 'departures' }, list.map(row))
-      : h('p', { class: 'notice' }, operator === 'alle' ? 'Gerade fährt hier nichts ab.' : `Unter den nächsten Abfahrten ist keine von „${name}“.`));
+      : h('p', { class: 'notice' }, empty[operator] ?? `Unter den nächsten Abfahrten ist keine von „${name}“.`)].filter(Boolean));
     if (focused) board.querySelector(`[data-trip="${CSS.escape(focused)}"]`)?.focus();
+    if (focusedLine) board.querySelector(`[data-line="${CSS.escape(focusedLine)}"]`)?.focus();
     status.textContent = failed ? `${errorText(failed)} Du siehst den Stand von ${clock(new Date(loadedAt))}.` : `Stand ${clock(new Date(loadedAt))}`;
   }
 
@@ -302,8 +346,7 @@ function stopView(params) {
     if (busy) return;
     busy = true;
     try {
-      const data = await api.departures(stop, controller.signal);
-      departures = data.stopTimes.map(toDeparture).filter(Boolean);
+      departures = await loadDepartures(stop, controller.signal);
       loadedAt = Date.now();
       failed = null;
     } catch (error) {
@@ -342,15 +385,27 @@ const search = { from: null, to: null, when: 'jetzt', time: '' };
 
 function routeView(params) {
   if (params.get('from')) search.from = { id: params.get('from'), name: params.get('fromName') };
+  if (params.get('to')) { search.to = { id: params.get('to'), name: params.get('toName') }; search.when = 'jetzt'; }
   const results = h('div', { class: 'results', 'aria-live': 'polite' });
   let controller;
   let pages = null;
 
   const form = h('form', { class: 'journey', onsubmit: (e) => { e.preventDefault(); start(); } });
 
+  const saveLabel = h('span', {});
+  const save = h('button', { type: 'button', class: 'button quiet', onclick: () => { store.toggleRoute(search.from, search.to); showSaved(); sideList.refresh(); } }, icon('save'), saveLabel);
+  function showSaved() {
+    save.hidden = !search.from || !search.to;
+    if (save.hidden) return;
+    const saved = store.isRoute(search.from, search.to);
+    saveLabel.textContent = saved ? 'Strecke gemerkt' : 'Strecke merken';
+    save.setAttribute('aria-pressed', saved);
+  }
+  const choose = (end) => ({ onpick: (stop) => { search[end] = stop; showSaved(); }, onclear: () => { search[end] = null; showSaved(); } });
+
   function drawForm() {
-    const from = stopPicker({ label: 'Von', value: search.from?.name, onpick: (stop) => { search.from = stop; }, onclear: () => { search.from = null; } });
-    const to = stopPicker({ label: 'Nach', value: search.to?.name, onpick: (stop) => { search.to = stop; }, onclear: () => { search.to = null; } });
+    const from = stopPicker({ label: 'Von', value: search.from?.name, ...choose('from') });
+    const to = stopPicker({ label: 'Nach', value: search.to?.name, ...choose('to') });
     const time = h('input', { type: 'datetime-local', id: 'time', value: search.time || isoToLocalInput(new Date().toISOString()), 'aria-label': 'Datum und Uhrzeit', oninput: (e) => { search.time = e.target.value; } });
     time.hidden = search.when === 'jetzt';
     const when = h('select', { id: 'when', 'aria-label': 'Zeitpunkt', onchange: (e) => {
@@ -362,7 +417,8 @@ function routeView(params) {
       h('h1', {}, 'Verbindung'),
       h('div', { class: 'from-to' }, from.box, to.box,
         h('button', { type: 'button', class: 'swap', 'aria-label': 'Start und Ziel tauschen', onclick: () => { [search.from, search.to] = [search.to, search.from]; drawForm(); form.querySelector('.swap').focus(); } }, icon('swap'))),
-      h('div', { class: 'form-row' }, when, time, h('button', { type: 'submit', class: 'button primary' }, 'Suchen')));
+      h('div', { class: 'form-row' }, when, time, h('button', { type: 'submit', class: 'button primary' }, 'Suchen')), save);
+    showSaved();
   }
 
   function start() {
@@ -450,6 +506,8 @@ function routeView(params) {
 
   drawForm();
   view.replaceChildren(form, results);
+  if (params.get('to')) start();
+  else if (store.routes().length && !wide.matches) results.replaceChildren(h('h2', {}, 'Gemerkte Strecken'), routeList());
   return () => controller?.abort();
 }
 
