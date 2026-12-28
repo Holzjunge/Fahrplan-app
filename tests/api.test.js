@@ -67,3 +67,9 @@ test('an unknown stop id is retried with the coordinates alone', async () => {
   assert.equal(urls[1].searchParams.get('stopId'), null);
   assert.equal(urls[1].searchParams.get('center'), '50.9,6.9');
 });
+
+test('more departures can be requested so that rare lines are included', async () => {
+  const { api, calls } = fake(200, { stopTimes: [] });
+  await api.departures({ id: 'x', lat: 1, lon: 2 }, undefined, 150);
+  assert.equal(calls[0].searchParams.get('n'), '150');
+});

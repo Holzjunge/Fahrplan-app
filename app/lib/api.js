@@ -41,8 +41,8 @@ export function createApi({ fetchFn = (...args) => fetch(...args) } = {}) {
     nearbyStops: (lat, lon, signal) =>
       get('/api/v1/reverse-geocode', { place: `${lat},${lon}`, type: 'STOP' }, signal),
 
-    async departures(stop, signal) {
-      const query = { center: `${stop.lat},${stop.lon}`, radius: 50, n: 40, language: 'de' };
+    async departures(stop, signal, count = 40) {
+      const query = { center: `${stop.lat},${stop.lon}`, radius: 50, n: count, language: 'de' };
       try {
         return await get('/api/v6/stoptimes', { stopId: stop.id, ...query }, signal);
       } catch (error) {
